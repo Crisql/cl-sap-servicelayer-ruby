@@ -1,45 +1,87 @@
-**Edit a file, create a new file, and clone from Bitbucket in under 2 minutes**
+# cl-sap-servicelayer-ruby
 
-When you're done, you can delete the content in this README and update the file with details for others getting started with your repository.
+Cliente Ruby para SAP Business One Service Layer. Port fiel de
+[cl-sap-servicelayer-dotnet](https://bitbucket.org/clavisco/cl-sap-servicelayer-dotnet) (**CL.SL**).
 
-*We recommend that you open this README in another tab as you perform the tasks below. You can [watch our video](https://youtu.be/0ocf7u76WSo) for a full demo of all the steps in this tutorial. Open the video in a new tab to avoid leaving Bitbucket.*
+## ¿Por qué existe?
 
----
+SAP Service Layer es la API principal para interactuar con SAP Business One. Todos los
+productos Clavisco necesitan consumirla: leer socios de negocios, crear documentos,
+consultar inventario, etc.
 
-## Edit a file
+Sin este submódulo, cada producto implementaría su propio cliente HTTP para SAP, con
+diferente manejo de sesiones, diferentes patrones de retry, y diferente manejo de errores.
+Esto ya fue un problema en .NET antes de crear `CL.SL` — por eso existe.
 
-You’ll start by editing this README file to learn how to edit a file in Bitbucket.
+## ¿Qué ofrece?
 
-1. Click **Source** on the left side.
-2. Click the README.md link from the list of files.
-3. Click the **Edit** button.
-4. Delete the following text: *Delete this line to make a change to the README from Bitbucket.*
-5. After making your change, click **Commit** and then **Commit** again in the dialog. The commit page will open and you’ll see the change you just made.
-6. Go back to the **Source** page.
+| Componente | Descripción | Equivalente .NET |
+|------------|-------------|------------------|
+| `Client` | CRUD genérico con auto-login y retry | `SlExtensions` |
+| `LoadBalancer` | Singleton session pool por consumer | `LoadBalancer` |
+| `Node` | Sesión individual con HTTP persistente y Mutex | `Node` |
+| `OdataFilter` | Builder tipado para filtros OData con escaping | Query builder |
+| `ObjectBuilder` | Payload builder: field removal, UDF flatten | `BuildServiceLayerObject` |
+| `BatchBuilder` | Operaciones batch multipart ($batch) | `ServiceLayerBatchWriter` |
+| `AttachmentUploader` | Upload de archivos a Attachments2 | `AttachmentOperationsBuilder` |
 
----
+## Arquitectura
 
-## Create a file
+Replica fielmente la arquitectura de .NET:
 
-Next, you’ll add a new file to this repository.
+- **Session pooling**: Keyed por `{owner}|{db}|{user}`, thread-safe
+- **Per-session Mutex**: Un request a la vez por consumer (evita conflictos en SAP)
+- **HTTP reuse**: Conexión persistente por sesión (no crea conexión por request)
+- **Auto-reconnect**: Detecta sesión expirada (20 min) y re-autentica
+- **ROUTEID**: Captura cookie de load balancer SAP para afinidad de sesión
+- **Retry**: Configurable con fresh session en cada intento
 
-1. Click the **New file** button at the top of the **Source** page.
-2. Give the file a filename of **contributors.txt**.
-3. Enter your name in the empty file space.
-4. Click **Commit** and then **Commit** again in the dialog.
-5. Go back to the **Source** page.
+## Uso como submódulo
 
-Before you move on, go ahead and explore the repository. You've already seen the **Source** page, but check out the **Commits**, **Branches**, and **Settings** pages.
+```bash
+git submodule add git@bitbucket.org:clavisco/cl-sap-servicelayer-ruby.git vendor/clavisco/service_layer
+```
 
----
+```ruby
+require_relative "vendor/clavisco/service_layer/lib/clavisco/service_layer"
 
-## Clone a repository
+client = Clavisco::ServiceLayer::Client.new(
+  base_url: "https://server:50000/b1s/v1/",
+  company_db: "MY_DB",
+  username: "manager",
+  password: "secret",
+  session_owner_id: "user@company.com"  # Unique per consumer
+)
 
-Use these steps to clone from SourceTree, our client for using the repository command-line free. Cloning allows you to work on your files locally. If you don't yet have SourceTree, [download and install first](https://www.sourcetreeapp.com/). If you prefer to clone from the command line, see [Clone a repository](https://confluence.atlassian.com/x/4whODQ).
+# CRUD
+partners = client.get("BusinessPartners", params: { "$top" => 10 })
+client.post("Orders", body: { CardCode: "C001", DocumentLines: [...] })
+client.patch("Orders(123)", body: { Comments: "Updated" })
+client.delete("Orders(123)")
 
-1. You’ll see the clone button under the **Source** heading. Click that button.
-2. Now click **Check out in SourceTree**. You may need to create a SourceTree account or log in.
-3. When you see the **Clone New** dialog in SourceTree, update the destination path and name if you’d like to and then click **Clone**.
-4. Open the directory you just created to see your repository’s files.
+# UDTs
+client.create_udt("CL_EMA_LOG_EVENTS", "Log Events")
+client.insert_udt_row("CL_EMA_LOG_EVENTS", { Event: "login" })
+rows = client.query_udt("CL_EMA_LOG_EVENTS", filter: "U_Event eq 'login'")
 
-Now that you're more familiar with your Bitbucket repository, go ahead and add a new file locally. You can [push your change back to Bitbucket with SourceTree](https://confluence.atlassian.com/x/iqyBMg), or you can [add, commit,](https://confluence.atlassian.com/x/8QhODQ) and [push from the command line](https://confluence.atlassian.com/x/NQ0zDQ).
+# Batch
+batch = client.batch
+batch.add(:post, "Orders", body: order1)
+batch.add(:post, "Orders", body: order2)
+batch.execute
+
+# Attachments
+client.attachments.upload([{ file_name: "doc.pdf", content: File.read("doc.pdf") }])
+```
+
+## Estructura
+
+```
+lib/clavisco/service_layer/
+  client.rb              # Client + LoadBalancer singleton
+  node.rb                # Session container con HTTP persistente
+  odata_filter.rb        # OData query builder
+  object_builder.rb      # Payload builder (field removal, UDF flatten)
+  batch_builder.rb       # $batch multipart operations
+  attachment_uploader.rb # Attachments2 file upload
+```
