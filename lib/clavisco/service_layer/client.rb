@@ -112,26 +112,30 @@ module Clavisco
         })
       end
 
-      def create_udf(table_name, field_name:, description:, type:, size: nil,
-                      mandatory: false, default_value: nil)
+      # Create a UDF in SAP via UserFieldsMD.
+      # All values are passed through as-is — the caller writes SAP values directly.
+      # Only automatic behavior: TableName gets @ prefix if missing.
+      def create_udf(table_name, field_name:, description:, type:, sub_type:,
+                      mandatory:, size: nil, default_value: nil)
         udt_table = table_name.start_with?("@") ? table_name : "@#{table_name}"
-        # SAP UDFs are stored without U_ prefix in UserFieldsMD.Name,
-        # but the actual column in the table has U_ prefix automatically
         body = {
           TableName: udt_table,
           Name: field_name,
           Description: description,
           Type: type,
-          SubType: "st_None",
-          Mandatory: mandatory ? "tYES" : "tNO"
+          SubType: sub_type,
+          Mandatory: mandatory
         }
         body[:Size] = size if size
         body[:DefaultValue] = default_value if default_value
         post("UserFieldsMD", body: body)
       end
 
+      # Query UDT data rows.
+      # SAP SL exposes UDT data with U_ prefix (e.g. U_CL_EMA_LOG_EVENTS).
+      # @ prefix is only for UserFieldsMD references, not data access.
       def query_udt(table_name, filter: nil, top: nil, skip: nil, order_by: nil, select: nil)
-        udt_table = table_name.start_with?("@") ? table_name : "@#{table_name}"
+        udt_table = udt_data_resource(table_name)
         params = {}
         params["$filter"] = filter if filter
         params["$top"] = top if top
@@ -141,16 +145,34 @@ module Clavisco
         get(udt_table, params: params)
       end
 
+      # Insert a row into a UDT.
+      # Code and Name are SAP system fields (no U_ prefix).
+      # All other fields get U_ prefix automatically.
       def insert_udt_row(table_name, data)
-        udt_table = table_name.start_with?("@") ? table_name : "@#{table_name}"
+        udt_table = udt_data_resource(table_name)
+        # Separate system fields from user fields
+        system_keys = %w[Code Name DocEntry]
         body = {}
         data.each do |key, value|
-          field_name = key.to_s.start_with?("U_") ? key.to_s : "U_#{key}"
-          body[field_name] = value
+          key_str = key.to_s
+          if system_keys.include?(key_str)
+            body[key_str] = value
+          else
+            field_name = key_str.start_with?("U_") ? key_str : "U_#{key_str}"
+            body[field_name] = value
+          end
         end
         body["Code"] ||= SecureRandom.uuid[0..19]
         body["Name"] ||= body["Code"]
         post(udt_table, body: body)
+      end
+
+      # Build the SL resource name for UDT data access.
+      # SAP SL exposes UDT data with U_ prefix (confirmed from DbResources: U_CASHFLOW).
+      # Input can be "CL_EMA_LOG_EVENTS", "@CL_EMA_LOG_EVENTS", or "U_CL_EMA_LOG_EVENTS".
+      def udt_data_resource(table_name)
+        clean = table_name.to_s.delete_prefix("@")
+        clean.start_with?("U_") ? clean : "U_#{clean}"
       end
 
       # ── Convenience accessors for companion classes ──
