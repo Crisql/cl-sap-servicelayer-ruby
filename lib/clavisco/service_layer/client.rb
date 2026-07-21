@@ -113,13 +113,14 @@ module Clavisco
       end
 
       # Create a UDF in SAP via UserFieldsMD.
-      # All values are passed through as-is — the caller writes SAP values directly.
-      # Only automatic behavior: TableName gets @ prefix if missing.
+      # All values are passed through as-is, including table_name — the caller
+      # decides the exact SAP TableName to write ("@CL_TEST" for a UDT, "OCRD"
+      # for a native table). This mirrors create_udt/udt_exists?, which also
+      # never guess or rewrite the table name.
       def create_udf(table_name, field_name:, description:, type:, sub_type:,
                       mandatory:, size: nil, default_value: nil)
-        udt_table = table_name.start_with?("@") ? table_name : "@#{table_name}"
         body = {
-          TableName: udt_table,
+          TableName: table_name,
           Name: field_name,
           Description: description,
           Type: type,
