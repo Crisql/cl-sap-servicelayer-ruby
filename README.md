@@ -17,13 +17,20 @@ Esto ya fue un problema en .NET antes de crear `CL.SL` — por eso existe.
 
 | Componente | Descripción | Equivalente .NET |
 |------------|-------------|------------------|
-| `Client` | CRUD genérico con auto-login y retry | `SlExtensions` |
+| `Client` | `get`/`post`/`patch`/`delete` genéricos con auto-login y retry | `SlExtensions` |
 | `LoadBalancer` | Singleton session pool por consumer | `LoadBalancer` |
 | `Node` | Sesión individual con HTTP persistente y Mutex | `Node` |
 | `OdataFilter` | Builder tipado para filtros OData con escaping | Query builder |
 | `ObjectBuilder` | Payload builder: field removal, UDF flatten | `BuildServiceLayerObject` |
 | `BatchBuilder` | Operaciones batch multipart ($batch) | `ServiceLayerBatchWriter` |
 | `AttachmentUploader` | Upload de archivos a Attachments2 | `AttachmentOperationsBuilder` |
+
+`Client` es un driver puro: no sabe qué es una UDT, un UDF, ni ninguna
+convención de nombres de SAP (el prefijo `@` de las UDTs, el `U_` de los
+campos, etc.). Quien llame a `get`/`post`/`patch`/`delete` es responsable de
+armar el resource/body exactos que espera SAP. La lógica de UDTs/UDFs
+(schemas declarativos, diff/sync, creación) vive en el submódulo
+`cl-sap-udfs-ruby`, que consume este `Client` sin ningún helper intermedio.
 
 ## Arquitectura
 
@@ -53,16 +60,18 @@ client = Clavisco::ServiceLayer::Client.new(
   session_owner_id: "user@company.com"  # Unique per consumer
 )
 
-# CRUD
+# CRUD — vos armás el resource y el body exactos que espera SAP
 partners = client.get("BusinessPartners", params: { "$top" => 10 })
 client.post("Orders", body: { CardCode: "C001", DocumentLines: [...] })
 client.patch("Orders(123)", body: { Comments: "Updated" })
 client.delete("Orders(123)")
 
-# UDTs
-client.create_udt("CL_EMA_LOG_EVENTS", "Log Events")
-client.insert_udt_row("CL_EMA_LOG_EVENTS", { Event: "login" })
-rows = client.query_udt("CL_EMA_LOG_EVENTS", filter: "U_Event eq 'login'")
+# UDTs/UDFs — no hay helpers acá. Vos armás el recurso y el body:
+client.post("UserTablesMD", body: { TableName: "CL_EMA_LOG_EVENTS", TableDescription: "Log Events" })
+client.post("U_CL_EMA_LOG_EVENTS", body: { Code: "1", Name: "1", U_Event: "login" })
+rows = client.get("U_CL_EMA_LOG_EVENTS", params: { "$filter" => "U_Event eq 'login'" })
+# Para el flujo declarativo (JSON schemas, diff/sync) usá cl-sap-udfs-ruby en vez de
+# armar esto a mano.
 
 # Batch
 batch = client.batch
